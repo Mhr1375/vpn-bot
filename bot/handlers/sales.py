@@ -6,6 +6,7 @@ from typing import List
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes, ConversationHandler
+from telegram.helpers import escape_markdown
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
@@ -235,23 +236,24 @@ async def handle_quota_selection(update: Update, context: ContextTypes.DEFAULT_T
             validity_display = "1 Week" if validity == ValidityPeriod.WEEK.value else "1 Month"
             
             # Send success message with connection details
+            escaped_access_url = escape_markdown(access_url, version=2)
             message = (
-                f"🎉 **VPN Connection Created Successfully!**\n\n"
-                f"🖥️ **Server:** {server.name}\n"
-                f"⏰ **Validity:** {validity_display}\n"
-                f"📊 **Traffic Quota:** {quota}\n"
-                f"⏰ **Expires:** {expires_str}\n\n"
+                f"🎉 **VPN Connection Created Successfully\\!**\n\n"
+                f"🖥️ **Server:** {escape_markdown(server.name, version=2)}\n"
+                f"⏰ **Validity:** {escape_markdown(validity_display, version=2)}\n"
+                f"📊 **Traffic Quota:** {escape_markdown(quota, version=2)}\n"
+                f"⏰ **Expires:** {escape_markdown(expires_str, version=2)}\n\n"
                 f"🔗 **Connection URL:**\n"
-                f"`{access_url}`\n\n"
+                f"`{escaped_access_url}`\n\n"
                 f"📱 **Setup Instructions:**\n"
-                f"1. Install Outline app on your device\n"
-                f"2. Copy the connection URL above\n"
-                f"3. Paste it in the Outline app\n"
-                f"4. Start using your VPN!\n\n"
+                f"1\\. Install Outline app on your device\n"
+                f"2\\. Copy the connection URL above\n"
+                f"3\\. Paste it in the Outline app\n"
+                f"4\\. Start using your VPN\\!\n\n"
                 f"📋 Use /mykeys to view all your connections"
             )
             
-            await query.edit_message_text(message, parse_mode='Markdown')
+            await query.edit_message_text(message, parse_mode='MarkdownV2')
             
     except OutlineAPIError as e:
         logger.error(f"Failed to create VPN key: {e}")
@@ -310,10 +312,14 @@ async def my_keys(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             message += "🟢 **Active Connections:**\n"
             for key in active_keys:
                 expires_str = key.expires_at.strftime("%Y-%m-%d %H:%M")
+                escaped_server_name = escape_markdown(key.server.name, version=2)
+                escaped_quota = escape_markdown(key.traffic_quota, version=2)
+                escaped_expires = escape_markdown(expires_str, version=2)
+                escaped_url_preview = escape_markdown(key.access_url[:50] + "...", version=2)
                 message += (
-                    f"• **{key.server.name}** ({key.traffic_quota})\n"
-                    f"  📅 Expires: {expires_str} UTC\n"
-                    f"  🔗 `{key.access_url[:50]}...`\n\n"
+                    f"• **{escaped_server_name}** \\({escaped_quota}\\)\n"
+                    f"  📅 Expires: {escaped_expires} UTC\n"
+                    f"  🔗 `{escaped_url_preview}`\n\n"
                 )
         
         # Show expired keys
@@ -321,9 +327,12 @@ async def my_keys(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             message += "🔴 **Expired Connections:**\n"
             for key in expired_keys:
                 expires_str = key.expires_at.strftime("%Y-%m-%d %H:%M")
+                escaped_server_name = escape_markdown(key.server.name, version=2)
+                escaped_quota = escape_markdown(key.traffic_quota, version=2)
+                escaped_expires = escape_markdown(expires_str, version=2)
                 message += (
-                    f"• **{key.server.name}** ({key.traffic_quota})\n"
-                    f"  📅 Expired: {expires_str} UTC\n\n"
+                    f"• **{escaped_server_name}** \\({escaped_quota}\\)\n"
+                    f"  📅 Expired: {escaped_expires} UTC\n\n"
                 )
         
         # Show disabled keys
@@ -332,15 +341,19 @@ async def my_keys(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             for key in disabled_keys:
                 disabled_str = key.disabled_at.strftime("%Y-%m-%d %H:%M")
                 reason = key.disabled_reason or "Unknown"
+                escaped_server_name = escape_markdown(key.server.name, version=2)
+                escaped_quota = escape_markdown(key.traffic_quota, version=2)
+                escaped_disabled = escape_markdown(disabled_str, version=2)
+                escaped_reason = escape_markdown(reason, version=2)
                 message += (
-                    f"• **{key.server.name}** ({key.traffic_quota})\n"
-                    f"  🚫 Disabled: {disabled_str} UTC\n"
-                    f"  📝 Reason: {reason}\n\n"
+                    f"• **{escaped_server_name}** \\({escaped_quota}\\)\n"
+                    f"  🚫 Disabled: {escaped_disabled} UTC\n"
+                    f"  📝 Reason: {escaped_reason}\n\n"
                 )
         
         message += f"📊 **Summary:** {len(active_keys)} active, {len(expired_keys)} expired, {len(disabled_keys)} disabled"
         
-        await update.message.reply_text(message, parse_mode='Markdown')
+        await update.message.reply_text(message, parse_mode='MarkdownV2')
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

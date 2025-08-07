@@ -7,6 +7,7 @@ from datetime import datetime
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes, ConversationHandler
+from telegram.helpers import escape_markdown
 from sqlalchemy import select, delete
 from sqlalchemy.orm import selectinload
 
@@ -143,14 +144,18 @@ async def list_servers(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         message = "🖥️ **VPN Servers:**\n\n"
         for server in servers:
             status = "🟢 Active" if server.is_active else "🔴 Inactive"
+            escaped_name = escape_markdown(server.name, version=2)
+            escaped_api_url = escape_markdown(server.api_url, version=2)
+            escaped_cert = escape_markdown(server.cert_sha256[:16] + "...", version=2)
+            escaped_created = escape_markdown(server.created_at.strftime('%Y-%m-%d %H:%M'), version=2)
             message += f"**ID:** {server.id}\n"
-            message += f"**Name:** {server.name}\n"
+            message += f"**Name:** {escaped_name}\n"
             message += f"**Status:** {status}\n"
-            message += f"**API URL:** `{server.api_url}`\n"
-            message += f"**Cert SHA256:** `{server.cert_sha256[:16]}...`\n"
-            message += f"**Created:** {server.created_at.strftime('%Y-%m-%d %H:%M')}\n\n"
+            message += f"**API URL:** `{escaped_api_url}`\n"
+            message += f"**Cert SHA256:** `{escaped_cert}`\n"
+            message += f"**Created:** {escaped_created}\n\n"
         
-        await update.message.reply_text(message, parse_mode='Markdown')
+        await update.message.reply_text(message, parse_mode='MarkdownV2')
 
 
 @admin_only
@@ -225,13 +230,17 @@ async def get_cert_sha256(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             f"Added server {server.name}"
         )
         
+        escaped_name = escape_markdown(server.name, version=2)
+        escaped_api_url = escape_markdown(server.api_url, version=2)
+        escaped_cert = escape_markdown(cert_sha256[:16] + "...", version=2)
+        
         await update.message.reply_text(
-            f"✅ Server added successfully!\n\n"
-            f"**Name:** {server.name}\n"
+            f"✅ Server added successfully\\!\n\n"
+            f"**Name:** {escaped_name}\n"
             f"**ID:** {server.id}\n"
-            f"**API URL:** {server.api_url}\n"
-            f"**Cert SHA256:** {cert_sha256[:16]}...",
-            parse_mode='Markdown'
+            f"**API URL:** {escaped_api_url}\n"
+            f"**Cert SHA256:** {escaped_cert}",
+            parse_mode='MarkdownV2'
         )
     
     # Clear conversation data
@@ -384,9 +393,24 @@ async def handle_approval_callback(update: Update, context: ContextTypes.DEFAULT
 
 async def notify_admin_new_user(context: ContextTypes.DEFAULT_TYPE, user: User) -> None:
     """Notify admin about a new user registration."""
+    # Format user info with escaping for MarkdownV2
+    username_part = f"@{user.username}" if user.username else "No username"
+    name_parts = []
+    if user.first_name:
+        name_parts.append(user.first_name)
+    if user.last_name:
+        name_parts.append(user.last_name)
+    name = " ".join(name_parts) if name_parts else "No name"
+    
+    escaped_username = escape_markdown(username_part, version=2)
+    escaped_name = escape_markdown(name, version=2)
+    escaped_role = escape_markdown(user.role.value, version=2)
+    
+    user_info = f"ID: {user.id}\nUsername: {escaped_username}\nName: {escaped_name}\nRole: {escaped_role}"
+    
     message = (
         f"👤 **New User Registration**\n\n"
-        f"{format_user_info(user)}\n\n"
+        f"{user_info}\n\n"
         f"Please choose an action:"
     )
     
@@ -402,7 +426,7 @@ async def notify_admin_new_user(context: ContextTypes.DEFAULT_TYPE, user: User) 
         await context.bot.send_message(
             config.ADMIN_TG_ID,
             message,
-            parse_mode='Markdown',
+            parse_mode='MarkdownV2',
             reply_markup=reply_markup
         )
         logger.info(f"Notified admin about new user {user.id}")

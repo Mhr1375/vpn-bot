@@ -9,6 +9,7 @@ from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 from telegram.ext import Application
+from telegram.helpers import escape_markdown
 
 from .database import get_db_session
 from .models import AccessKey
@@ -142,18 +143,23 @@ class VPNScheduler:
             key: Expired access key
         """
         try:
+            expires_str = key.expires_at.strftime('%Y-%m-%d %H:%M UTC')
+            escaped_server_name = escape_markdown(key.server.name, version=2)
+            escaped_quota = escape_markdown(key.traffic_quota, version=2)
+            escaped_expires = escape_markdown(expires_str, version=2)
+            
             message = (
                 f"⏰ **VPN Connection Expired**\n\n"
-                f"Your VPN connection to **{key.server.name}** has expired and been disabled.\n\n"
-                f"📊 **Traffic Quota:** {key.traffic_quota}\n"
-                f"📅 **Expired on:** {key.expires_at.strftime('%Y-%m-%d %H:%M UTC')}\n\n"
+                f"Your VPN connection to **{escaped_server_name}** has expired and been disabled\\.\n\n"
+                f"📊 **Traffic Quota:** {escaped_quota}\n"
+                f"📅 **Expired on:** {escaped_expires}\n\n"
                 f"🔑 Use /new to create a new VPN connection"
             )
             
             await self.telegram_app.bot.send_message(
                 key.owner_id,
                 message,
-                parse_mode='Markdown'
+                parse_mode='MarkdownV2'
             )
             
             logger.info(f"Notified user {key.owner_id} about expired key {key.id}")

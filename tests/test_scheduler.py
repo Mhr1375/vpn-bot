@@ -184,7 +184,7 @@ class TestVPNScheduler:
         assert args[0] == 123  # user_id
         assert "Test Server" in args[1]  # message content
         assert "30GB" in args[1]
-        assert kwargs['parse_mode'] == 'Markdown'
+        assert kwargs['parse_mode'] == 'MarkdownV2'
     
     @patch('bot.scheduler.get_db_session')
     @pytest.mark.asyncio

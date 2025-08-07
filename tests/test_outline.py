@@ -52,7 +52,8 @@ class TestOutlineClient:
     @patch('bot.outline.requests.Session.post')
     def test_create_access_key_request_error(self, mock_post):
         """Test access key creation with request error."""
-        mock_post.side_effect = Exception("Network error")
+        from requests.exceptions import RequestException
+        mock_post.side_effect = RequestException("Network error")
         
         client = OutlineClient("https://example.com", "abcd1234")
         
