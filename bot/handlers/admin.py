@@ -1,0 +1,422 @@
+"""Admin handlers for the Telegram VPN bot."""
+
+import json
+import logging
+from typing import List
+from datetime import datetime
+
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import ContextTypes, ConversationHandler
+from sqlalchemy import select, delete
+from sqlalchemy.orm import selectinload
+
+from ..config import config
+from ..database import get_db_session
+from ..models import User, UserRole, Server, AccessKey, AuditLog
+from ..utils import admin_only, log_action, format_user_info, get_or_create_user
+from ..outline import delete_vpn_key, OutlineAPIError
+
+logger = logging.getLogger(__name__)
+
+# Conversation states
+WAITING_SERVER_NAME, WAITING_API_URL, WAITING_CERT_SHA256 = range(3)
+
+
+@admin_only
+async def approve_user(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Approve a pending user."""
+    if not context.args:
+        await update.message.reply_text("Usage: /approve <user_id>")
+        return
+    
+    try:
+        user_id = int(context.args[0])
+    except ValueError:
+        await update.message.reply_text("❌ Invalid user ID. Please provide a numeric user ID.")
+        return
+    
+    async with get_db_session() as session:
+        result = await session.execute(select(User).where(User.id == user_id))
+        user = result.scalar_one_or_none()
+        
+        if not user:
+            await update.message.reply_text(f"❌ User {user_id} not found.")
+            return
+        
+        if user.role == UserRole.SALES:
+            await update.message.reply_text(f"ℹ️ User {user_id} is already approved.")
+            return
+        
+        if user.role == UserRole.ADMIN:
+            await update.message.reply_text(f"ℹ️ User {user_id} is an admin.")
+            return
+        
+        # Approve the user
+        user.role = UserRole.SALES
+        await session.commit()
+        
+        await log_action(
+            update.effective_user.id,
+            "user_approved",
+            "user",
+            str(user_id),
+            f"Approved user {user_id}"
+        )
+        
+        await update.message.reply_text(f"✅ User {user_id} has been approved.")
+        
+        # Notify the user
+        try:
+            await context.bot.send_message(
+                user_id,
+                "🎉 Your account has been approved! You can now use the VPN bot.\n\n"
+                "Use /new to create a VPN connection or /help for more commands."
+            )
+        except Exception as e:
+            logger.warning(f"Could not notify user {user_id}: {e}")
+
+
+@admin_only
+async def block_user(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Block a user."""
+    if not context.args:
+        await update.message.reply_text("Usage: /block <user_id>")
+        return
+    
+    try:
+        user_id = int(context.args[0])
+    except ValueError:
+        await update.message.reply_text("❌ Invalid user ID. Please provide a numeric user ID.")
+        return
+    
+    if user_id == config.ADMIN_TG_ID:
+        await update.message.reply_text("❌ Cannot block the admin user.")
+        return
+    
+    async with get_db_session() as session:
+        result = await session.execute(select(User).where(User.id == user_id))
+        user = result.scalar_one_or_none()
+        
+        if not user:
+            await update.message.reply_text(f"❌ User {user_id} not found.")
+            return
+        
+        if user.role == UserRole.BLOCKED:
+            await update.message.reply_text(f"ℹ️ User {user_id} is already blocked.")
+            return
+        
+        # Block the user
+        user.role = UserRole.BLOCKED
+        await session.commit()
+        
+        await log_action(
+            update.effective_user.id,
+            "user_blocked",
+            "user",
+            str(user_id),
+            f"Blocked user {user_id}"
+        )
+        
+        await update.message.reply_text(f"🚫 User {user_id} has been blocked.")
+        
+        # Notify the user
+        try:
+            await context.bot.send_message(
+                user_id,
+                "🚫 Your account has been blocked. You no longer have access to the VPN bot."
+            )
+        except Exception as e:
+            logger.warning(f"Could not notify user {user_id}: {e}")
+
+
+@admin_only
+async def list_servers(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """List all VPN servers."""
+    async with get_db_session() as session:
+        result = await session.execute(select(Server).order_by(Server.id))
+        servers = result.scalars().all()
+        
+        if not servers:
+            await update.message.reply_text("📭 No servers configured.")
+            return
+        
+        message = "🖥️ **VPN Servers:**\n\n"
+        for server in servers:
+            status = "🟢 Active" if server.is_active else "🔴 Inactive"
+            message += f"**ID:** {server.id}\n"
+            message += f"**Name:** {server.name}\n"
+            message += f"**Status:** {status}\n"
+            message += f"**API URL:** `{server.api_url}`\n"
+            message += f"**Cert SHA256:** `{server.cert_sha256[:16]}...`\n"
+            message += f"**Created:** {server.created_at.strftime('%Y-%m-%d %H:%M')}\n\n"
+        
+        await update.message.reply_text(message, parse_mode='Markdown')
+
+
+@admin_only
+async def start_add_server(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Start the add server conversation."""
+    await update.message.reply_text(
+        "🖥️ Let's add a new VPN server.\n\n"
+        "Please enter a name for the server:"
+    )
+    return WAITING_SERVER_NAME
+
+
+async def get_server_name(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Get server name from user."""
+    server_name = update.message.text.strip()
+    
+    if not server_name:
+        await update.message.reply_text("❌ Server name cannot be empty. Please enter a valid name:")
+        return WAITING_SERVER_NAME
+    
+    context.user_data['server_name'] = server_name
+    await update.message.reply_text(
+        f"✅ Server name set to: {server_name}\n\n"
+        "Now please enter the API URL (e.g., https://your-server.com:12345/access-keys):"
+    )
+    return WAITING_API_URL
+
+
+async def get_api_url(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Get API URL from user."""
+    api_url = update.message.text.strip()
+    
+    if not api_url.startswith(('http://', 'https://')):
+        await update.message.reply_text(
+            "❌ Invalid URL format. Please enter a valid URL starting with http:// or https://:"
+        )
+        return WAITING_API_URL
+    
+    context.user_data['api_url'] = api_url
+    await update.message.reply_text(
+        f"✅ API URL set to: {api_url}\n\n"
+        "Finally, please enter the certificate SHA256 fingerprint:"
+    )
+    return WAITING_CERT_SHA256
+
+
+async def get_cert_sha256(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Get certificate SHA256 and save the server."""
+    cert_sha256 = update.message.text.strip()
+    
+    if len(cert_sha256) != 64:
+        await update.message.reply_text(
+            "❌ Invalid SHA256 format. Please enter a valid 64-character SHA256 hash:"
+        )
+        return WAITING_CERT_SHA256
+    
+    # Save the server
+    async with get_db_session() as session:
+        server = Server(
+            name=context.user_data['server_name'],
+            api_url=context.user_data['api_url'],
+            cert_sha256=cert_sha256
+        )
+        session.add(server)
+        await session.commit()
+        
+        await log_action(
+            update.effective_user.id,
+            "server_added",
+            "server",
+            str(server.id),
+            f"Added server {server.name}"
+        )
+        
+        await update.message.reply_text(
+            f"✅ Server added successfully!\n\n"
+            f"**Name:** {server.name}\n"
+            f"**ID:** {server.id}\n"
+            f"**API URL:** {server.api_url}\n"
+            f"**Cert SHA256:** {cert_sha256[:16]}...",
+            parse_mode='Markdown'
+        )
+    
+    # Clear conversation data
+    context.user_data.clear()
+    return ConversationHandler.END
+
+
+async def cancel_add_server(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Cancel the add server conversation."""
+    await update.message.reply_text("❌ Server addition cancelled.")
+    context.user_data.clear()
+    return ConversationHandler.END
+
+
+@admin_only
+async def remove_server(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Remove a VPN server."""
+    if not context.args:
+        await update.message.reply_text("Usage: /removeserver <server_id>")
+        return
+    
+    try:
+        server_id = int(context.args[0])
+    except ValueError:
+        await update.message.reply_text("❌ Invalid server ID. Please provide a numeric server ID.")
+        return
+    
+    async with get_db_session() as session:
+        # Get server with access keys
+        result = await session.execute(
+            select(Server).options(selectinload(Server.access_keys)).where(Server.id == server_id)
+        )
+        server = result.scalar_one_or_none()
+        
+        if not server:
+            await update.message.reply_text(f"❌ Server {server_id} not found.")
+            return
+        
+        # Disable all active access keys for this server
+        active_keys = [key for key in server.access_keys if key.is_active]
+        
+        for key in active_keys:
+            try:
+                # Delete key from Outline server
+                await delete_vpn_key(server.api_url, server.cert_sha256, key.outline_key_id)
+                
+                # Mark as disabled in database
+                key.disabled_at = datetime.utcnow()
+                key.disabled_reason = "server_removed"
+                
+            except OutlineAPIError as e:
+                logger.error(f"Failed to delete key {key.id} from Outline: {e}")
+                # Still mark as disabled in database
+                key.disabled_at = datetime.utcnow()
+                key.disabled_reason = "server_removed_api_error"
+        
+        # Remove the server
+        await session.delete(server)
+        await session.commit()
+        
+        await log_action(
+            update.effective_user.id,
+            "server_removed",
+            "server",
+            str(server_id),
+            f"Removed server {server.name} with {len(active_keys)} active keys"
+        )
+        
+        await update.message.reply_text(
+            f"✅ Server '{server.name}' removed successfully.\n"
+            f"🔑 {len(active_keys)} active access keys were disabled."
+        )
+
+
+async def handle_approval_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle approval/block callbacks from inline keyboards."""
+    query = update.callback_query
+    await query.answer()
+    
+    action, user_id = query.data.split(':')
+    user_id = int(user_id)
+    
+    if query.from_user.id != config.ADMIN_TG_ID:
+        await query.edit_message_text("❌ Only admin can perform this action.")
+        return
+    
+    async with get_db_session() as session:
+        result = await session.execute(select(User).where(User.id == user_id))
+        user = result.scalar_one_or_none()
+        
+        if not user:
+            await query.edit_message_text(f"❌ User {user_id} not found.")
+            return
+        
+        if action == "approve":
+            if user.role != UserRole.PENDING:
+                await query.edit_message_text(f"ℹ️ User {user_id} is not pending approval.")
+                return
+            
+            user.role = UserRole.SALES
+            await session.commit()
+            
+            await log_action(
+                query.from_user.id,
+                "user_approved",
+                "user",
+                str(user_id),
+                f"Approved user {user_id} via callback"
+            )
+            
+            await query.edit_message_text(f"✅ User {user_id} approved successfully.")
+            
+            # Notify the user
+            try:
+                await context.bot.send_message(
+                    user_id,
+                    "🎉 Your account has been approved! You can now use the VPN bot.\n\n"
+                    "Use /new to create a VPN connection or /help for more commands."
+                )
+            except Exception as e:
+                logger.warning(f"Could not notify user {user_id}: {e}")
+        
+        elif action == "block":
+            if user.role == UserRole.BLOCKED:
+                await query.edit_message_text(f"ℹ️ User {user_id} is already blocked.")
+                return
+            
+            user.role = UserRole.BLOCKED
+            await session.commit()
+            
+            await log_action(
+                query.from_user.id,
+                "user_blocked",
+                "user",
+                str(user_id),
+                f"Blocked user {user_id} via callback"
+            )
+            
+            await query.edit_message_text(f"🚫 User {user_id} blocked successfully.")
+            
+            # Notify the user
+            try:
+                await context.bot.send_message(
+                    user_id,
+                    "🚫 Your account has been blocked. You no longer have access to the VPN bot."
+                )
+            except Exception as e:
+                logger.warning(f"Could not notify user {user_id}: {e}")
+
+
+async def notify_admin_new_user(context: ContextTypes.DEFAULT_TYPE, user: User) -> None:
+    """Notify admin about a new user registration."""
+    message = (
+        f"👤 **New User Registration**\n\n"
+        f"{format_user_info(user)}\n\n"
+        f"Please choose an action:"
+    )
+    
+    keyboard = [
+        [
+            InlineKeyboardButton("✅ Approve", callback_data=f"approve:{user.id}"),
+            InlineKeyboardButton("🚫 Block", callback_data=f"block:{user.id}")
+        ]
+    ]
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    
+    try:
+        await context.bot.send_message(
+            config.ADMIN_TG_ID,
+            message,
+            parse_mode='Markdown',
+            reply_markup=reply_markup
+        )
+        logger.info(f"Notified admin about new user {user.id}")
+    except Exception as e:
+        logger.error(f"Failed to notify admin about new user {user.id}: {e}")
+
+
+# Conversation handler for adding servers
+add_server_conv_handler = ConversationHandler(
+    entry_points=[],  # Will be set in main.py
+    states={
+        WAITING_SERVER_NAME: [],
+        WAITING_API_URL: [],
+        WAITING_CERT_SHA256: [],
+    },
+    fallbacks=[],
+) 
