@@ -21,11 +21,13 @@ from .handlers.admin import (
     approve_user,
     block_user,
     list_servers,
+    bot_status,
     start_add_server,
     get_server_name,
     get_api_url,
     get_cert_sha256,
     cancel_add_server,
+    timeout_add_server,
     remove_server,
     handle_approval_callback,
     WAITING_SERVER_NAME,
@@ -106,7 +108,15 @@ class VPNBot:
                 WAITING_API_URL: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_api_url)],
                 WAITING_CERT_SHA256: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_cert_sha256)],
             },
-            fallbacks=[CommandHandler("cancel", cancel_add_server)],
+            fallbacks=[
+                CommandHandler("cancel", cancel_add_server),
+                MessageHandler(filters.COMMAND, cancel_add_server)  # Cancel on any other command
+            ],
+            conversation_timeout=300,  # 5 minutes timeout
+            name="add_server_conversation",
+            persistent=False,
+            allow_reentry=True,
+            per_message=False
         )
         
         # User conversation handler for creating new keys
@@ -117,7 +127,15 @@ class VPNBot:
                 SELECTING_VALIDITY: [CallbackQueryHandler(handle_validity_selection)],
                 SELECTING_QUOTA: [CallbackQueryHandler(handle_quota_selection)],
             },
-            fallbacks=[CommandHandler("cancel", cancel_new_key)],
+            fallbacks=[
+                CommandHandler("cancel", cancel_new_key),
+                MessageHandler(filters.COMMAND, cancel_new_key)  # Cancel on any other command
+            ],
+            conversation_timeout=300,  # 5 minutes timeout
+            name="new_key_conversation",
+            persistent=False,
+            allow_reentry=True,
+            per_message=False
         )
         
         # Add conversation handlers
@@ -128,6 +146,7 @@ class VPNBot:
         self.application.add_handler(CommandHandler("approve", approve_user))
         self.application.add_handler(CommandHandler("block", block_user))
         self.application.add_handler(CommandHandler("servers", list_servers))
+        self.application.add_handler(CommandHandler("status", bot_status))
         self.application.add_handler(CommandHandler("removeserver", remove_server))
         
         # User command handlers
